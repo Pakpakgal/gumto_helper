@@ -47,12 +47,11 @@ final class FeedbackModel: ObservableObject {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
     }
 
-    /// 저장된 GitHub 토큰: 앱 설정(UserDefaults) → Info.plist 기본값 순으로 탐색.
+    /// 저장된 GitHub 토큰: 이 Mac의 앱 설정(UserDefaults)에만 있다.
+    /// 배포 앱 번들에는 토큰을 넣지 않는다(번들에 넣으면 DMG를 받은 누구나 저장소에 쓸 수 있음).
+    /// 토큰이 없으면 브라우저 이슈 양식으로 제보한다.
     var storedToken: String {
-        let stored = UserDefaults.standard.string(forKey: Self.tokenKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !stored.isEmpty { return stored }
-        return (Bundle.main.object(forInfoDictionaryKey: "MaeMookGitHubToken") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        UserDefaults.standard.string(forKey: Self.tokenKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     var hasToken: Bool { !storedToken.isEmpty }

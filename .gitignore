@@ -3,3 +3,7 @@
 dist/
 mission-exhibit/
 mission-exhibit-deploy*.tar.gz
+tools/bible/raw/
+tools/bible/out/
+tools/bible/crawl*.log
+tools/bible/__pycache__/

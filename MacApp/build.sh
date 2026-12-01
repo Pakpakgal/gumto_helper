@@ -34,9 +34,11 @@ lipo -create "$BUILD_DIR/MaeMook-arm64" "$BUILD_DIR/MaeMook-x86_64" -output "$CO
 
 cp "$ROOT_DIR/Info.plist" "$CONTENTS/Info.plist"
 
-# 피드백 토큰 파일이 있으면 번들에 주입(저장소에는 토큰을 넣지 않는다).
-if [ -f "$HOME/.gumto_feedback_token" ]; then
-  /usr/libexec/PlistBuddy -c "Set :MaeMookGitHubToken $(cat "$HOME/.gumto_feedback_token")" "$CONTENTS/Info.plist"
+# GitHub 토큰은 번들에 절대 넣지 않는다. 피드백 자동 발행이 필요한 Mac에서만 앱 설정에 저장:
+#   defaults write com.hcc.MaeMook com.hcc.MaeMook.feedback.token "<토큰>"
+if /usr/libexec/PlistBuddy -c "Print :MaeMookGitHubToken" "$CONTENTS/Info.plist" >/dev/null 2>&1; then
+  echo "error: Info.plist에 MaeMookGitHubToken 키가 있습니다. 토큰을 번들에 넣지 마세요." >&2
+  exit 1
 fi
 # 서명: 기본은 ad-hoc(다른 Mac에서는 Gatekeeper 경고가 뜸).
 # Apple Developer ID 인증서가 있으면 SIGN_IDENTITY="Developer ID Application: 이름 (TEAMID)" 로 지정하고,
