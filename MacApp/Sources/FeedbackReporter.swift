@@ -15,8 +15,9 @@ struct FeedbackAttachment: Identifiable, Equatable {
 enum FeedbackSubmitState: Equatable {
     case idle
     case submitting
-    case success(String)      // 생성된 이슈 URL
-    case browserFallback      // 토큰 없이 브라우저 이슈 양식으로 전달
+    case mailComposerOpened           // 메일 앱 작성 창이 열림(첨부 포함)
+    case mailtoFallback(Bool)         // mailto 링크로 열림, 첨부 파일은 Finder로 안내(true = 첨부 있음)
+    case copied                       // 내용 클립보드 복사
     case failure(String)
 }
 
@@ -30,38 +31,23 @@ final class FeedbackModel: ObservableObject {
     @Published var attachments: [FeedbackAttachment] = []
     @Published var state: FeedbackSubmitState = .idle
     @Published var showSheet = false
-    @Published var tokenInput = ""
-    @Published var tokenSavedMessage: String?
 
-    private static let tokenKey = "com.hcc.MaeMook.feedback.token"
+    /// 개선 요청을 받는 메일 주소
+    static let recipient = "phs@hcconline.or.kr"
+
     private static let maxAttachments = 10
     private static let maxEdge: CGFloat = 1920
 
-    var githubOwner: String { UpdateChecker.shared.githubOwner }
-    var githubRepo: String { UpdateChecker.shared.githubRepo }
+    init() {
+        // 이전 버전(GitHub 이슈 방식)에서 저장했던 토큰은 더 이상 쓰지 않으므로 지운다.
+        UserDefaults.standard.removeObject(forKey: "com.hcc.MaeMook.feedback.token")
+    }
 
     var appVersion: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.0.0"
     }
     var appBuild: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
-    }
-
-    /// 저장된 GitHub 토큰: 이 Mac의 앱 설정(UserDefaults)에만 있다.
-    /// 배포 앱 번들에는 토큰을 넣지 않는다(번들에 넣으면 DMG를 받은 누구나 저장소에 쓸 수 있음).
-    /// 토큰이 없으면 브라우저 이슈 양식으로 제보한다.
-    var storedToken: String {
-        UserDefaults.standard.string(forKey: Self.tokenKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    }
-
-    var hasToken: Bool { !storedToken.isEmpty }
-
-    func saveToken(_ token: String) {
-        UserDefaults.standard.set(token.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.tokenKey)
-        tokenSavedMessage = token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "토큰을 지웠습니다. 토큰 없이 제출하면 브라우저 이슈 양식으로 전달됩니다."
-            : "토큰을 저장했습니다. 이제 이미지 첨부까지 자동 업로드됩니다."
-        objectWillChange.send()
     }
 
     // MARK: 이미지 입력 경로 (드래그 & 드롭 / 붙여넣기)
@@ -144,18 +130,20 @@ final class FeedbackModel: ObservableObject {
     }
 
     func resetForNewSession() {
-        if case .success = state {
+        switch state {
+        case .mailComposerOpened, .mailtoFallback:
+            // 메일 작성 창으로 넘긴 뒤 다시 열면 새 요청으로 시작
             explanation = ""
             attachments = []
             state = .idle
-            tokenSavedMessage = nil
-        }
-        if case .browserFallback = state {
+        case .copied, .failure:
             state = .idle
+        default:
+            break
         }
     }
 
-    // MARK: 제출
+    // MARK: 제출 (메일)
 
     func submit() {
         let trimmed = explanation.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -164,153 +152,90 @@ final class FeedbackModel: ObservableObject {
             return
         }
         state = .submitting
-        Task {
-            do {
-                if hasToken {
-                    let issueURL = try await submitViaAPI(text: trimmed)
-                    state = .success(issueURL)
-                    NSWorkspace.shared.open(URL(string: issueURL)!)
-                } else {
-                    submitViaBrowser(text: trimmed)
-                    state = .browserFallback
-                }
-            } catch {
-                state = .failure(error.localizedDescription)
+
+        let subject = mailSubject(from: trimmed)
+        let body = mailBody(text: trimmed)
+        let files: [URL]
+        do {
+            files = try writeAttachmentFiles()
+        } catch {
+            state = .failure("첨부 이미지를 준비하지 못했습니다: \(error.localizedDescription)")
+            return
+        }
+
+        // 1순위: 메일 앱 작성 창(받는 사람·제목·본문·첨부 자동 채움)
+        if let service = NSSharingService(named: .composeEmail) {
+            service.recipients = [Self.recipient]
+            service.subject = subject
+            let items: [Any] = [body as NSString] + files.map { $0 as NSURL }
+            if service.canPerform(withItems: items) {
+                service.perform(withItems: items)
+                state = .mailComposerOpened
+                return
             }
+        }
+
+        // 2순위: 기본 메일 앱 mailto 링크(첨부 불가 → 첨부 파일을 Finder로 보여줌)
+        var components = URLComponents()
+        components.scheme = "mailto"
+        components.path = Self.recipient
+        components.queryItems = [
+            URLQueryItem(name: "subject", value: subject),
+            URLQueryItem(name: "body", value: body)
+        ]
+        if let url = components.url, NSWorkspace.shared.open(url) {
+            if !files.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(files) }
+            state = .mailtoFallback(!files.isEmpty)
+        } else {
+            copyToClipboard()
+            state = .failure("메일 앱을 열 수 없습니다. 내용을 클립보드에 복사했으니 \(Self.recipient) 로 직접 보내 주세요.")
         }
     }
 
-    private func issueTitle(from text: String) -> String {
-        let firstLine = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-            .first(where: { !$0.isEmpty }) ?? ""
-        let cleaned = firstLine
-            .replacingOccurrences(of: "#", with: "")
-            .replacingOccurrences(of: "*", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = cleaned.isEmpty ? "개선 요청" : cleaned
-        return String(base.prefix(70))
+    /// 메일 앱을 쓸 수 없을 때를 위해 받는 사람·제목·본문을 클립보드에 복사한다.
+    func copyToClipboard() {
+        let trimmed = explanation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = "받는 사람: \(Self.recipient)\n제목: \(mailSubject(from: trimmed))\n\n\(mailBody(text: trimmed))"
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        state = .copied
     }
 
-    private func issueBody(text: String, imageMarkdown: String) -> String {
-        var body = "## 상황 설명\n\n\(text.isEmpty ? "(이미지 첨부만 포함)" : text)\n"
-        if !imageMarkdown.isEmpty {
-            body += "\n## 첨부 화면\n\(imageMarkdown)"
+    private func mailSubject(from text: String) -> String {
+        let firstLine = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty }) ?? ""
+        let base = firstLine.isEmpty ? "개선 요청" : String(firstLine.prefix(70))
+        return "[매묵 영상 검수 도우미] \(base)"
+    }
+
+    private func mailBody(text: String) -> String {
+        var body = "■ 상황 설명\n\n\(text.isEmpty ? "(이미지 첨부만 포함)" : text)\n"
+        if !attachments.isEmpty {
+            body += "\n■ 첨부 화면: \(attachments.count)장\n"
         }
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd HH:mm"
-        body += "\n---\n- 앱 버전: v\(appVersion) (빌드 \(appBuild))\n- macOS: \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)\n- 제출 시각: \(df.string(from: Date()))\n"
+        body += "\n---\n- 앱 버전: v\(appVersion) (빌드 \(appBuild))\n- macOS: \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)\n- 작성 시각: \(df.string(from: Date()))\n"
         return body
     }
 
-    private func submitViaAPI(text: String) async throws -> String {
-        let token = storedToken
-        var imageMarkdown = ""
-        let stamp = Self.dateStamp()
-        for (index, attachment) in attachments.enumerated() {
+    /// 첨부 이미지를 캐시 폴더에 파일로 저장해 메일 첨부로 넘긴다.
+    private func writeAttachmentFiles() throws -> [URL] {
+        guard !attachments.isEmpty else { return [] }
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("com.hcc.MaeMook/feedback/\(Int(Date().timeIntervalSince1970))", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return try attachments.enumerated().map { index, attachment in
             let ext = attachment.name.hasSuffix(".jpg") || attachment.name.hasSuffix(".jpeg") ? "jpg" : "png"
-            let path = "feedback/\(stamp)/\(Int(Date().timeIntervalSince1970))-\(index).\(ext)"
-            let downloadURL = try await uploadContent(path: path, data: attachment.data, token: token)
-            imageMarkdown += "\n![첨부 \(index + 1)](\(downloadURL))\n"
+            let url = base.appendingPathComponent("screenshot-\(index + 1).\(ext)")
+            try attachment.data.write(to: url)
+            return url
         }
-        return try await createIssue(title: issueTitle(from: text), body: issueBody(text: text, imageMarkdown: imageMarkdown), token: token)
-    }
-
-    private func submitViaBrowser(text: String) {
-        // 이미지를 클립보드에 넣어 브라우저 이슈 에디터에서 ⌘V로 붙여넣을 수 있게 한다.
-        if !attachments.isEmpty {
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            let objects: [NSPasteboardItem] = attachments.compactMap { attachment in
-                guard let image = NSImage(data: attachment.data) else { return nil }
-                let item = NSPasteboardItem()
-                if let tiff = image.tiffRepresentation {
-                    item.setData(tiff, forType: .tiff)
-                    item.setData(tiff, forType: NSPasteboard.PasteboardType("public.image"))
-                }
-                item.setData(attachment.data, forType: .png)
-                return item
-            }
-            if !objects.isEmpty { pb.writeObjects(objects) }
-        }
-        var components = URLComponents(string: "https://github.com/\(githubOwner)/\(githubRepo)/issues/new")
-        components?.queryItems = [
-            URLQueryItem(name: "title", value: issueTitle(from: text)),
-            URLQueryItem(name: "body", value: issueBody(text: text, imageMarkdown: ""))
-        ]
-        if let url = components?.url { NSWorkspace.shared.open(url) }
-    }
-
-    // MARK: GitHub API
-
-    private func githubRequest(path: String, method: String, token: String, json: [String: Any]) async throws -> Data {
-        guard let url = URL(string: "https://api.github.com\(path)") else { throw URLError(.badURL) }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.httpMethod = method
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("MaeMook/\(appVersion)", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: json)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard (200...299).contains(http.statusCode) else {
-            var message = "GitHub API 오류 (HTTP \(http.statusCode))"
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let apiMessage = obj["message"] as? String {
-                message += ": \(apiMessage)"
-            }
-            switch http.statusCode {
-            case 401: message = "GitHub 토큰이 유효하지 않습니다. 토큰을 다시 확인해 주세요."
-            case 403: message = "권한이 없거나 요청 제한입니다. 토큰에 issues:write / contents:write 권한이 있는지 확인해 주세요."
-            case 404: message = "저장소를 찾을 수 없습니다: \(githubOwner)/\(githubRepo)"
-            default: break
-            }
-            throw NSError(domain: "FeedbackReporter", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: message])
-        }
-        return data
-    }
-
-    private func uploadContent(path: String, data: Data, token: String) async throws -> String {
-        let json: [String: Any] = [
-            "message": "Add feedback screenshot (\(Self.dateStamp()))",
-            "content": data.base64EncodedString()
-        ]
-        let response = try await githubRequest(
-            path: "/repos/\(githubOwner)/\(githubRepo)/contents/\(path)",
-            method: "PUT", token: token, json: json)
-        guard let obj = try JSONSerialization.jsonObject(with: response) as? [String: Any],
-              let content = obj["content"] as? [String: Any],
-              let downloadURL = content["download_url"] as? String, !downloadURL.isEmpty else {
-            throw NSError(domain: "FeedbackReporter", code: -1, userInfo: [NSLocalizedDescriptionKey: "이미지 업로드 응답을 해석하지 못했습니다."])
-        }
-        return downloadURL
-    }
-
-    private func createIssue(title: String, body: String, token: String) async throws -> String {
-        let json: [String: Any] = [
-            "title": title,
-            "body": body,
-            "labels": ["개선 요청"]
-        ]
-        let response = try await githubRequest(
-            path: "/repos/\(githubOwner)/\(githubRepo)/issues",
-            method: "POST", token: token, json: json)
-        guard let obj = try JSONSerialization.jsonObject(with: response) as? [String: Any],
-              let htmlURL = obj["html_url"] as? String, !htmlURL.isEmpty else {
-            throw NSError(domain: "FeedbackReporter", code: -1, userInfo: [NSLocalizedDescriptionKey: "이슈 생성 응답을 해석하지 못했습니다."])
-        }
-        return htmlURL
     }
 
     // MARK: 이미지 정규화
-
-    private static func dateStamp() -> String {
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        return df.string(from: Date())
-    }
 
     /// 임의 이미지 바이트 → (최종 데이터, 확장자). 최대 변 1920px로 축소, PNG 3MB 초과 시 JPEG 전환.
     private static func normalizedImageData(from data: Data) -> (Data, String)? {
@@ -388,7 +313,6 @@ struct FeedbackSheet: View {
             header
             descriptionEditor
             attachmentWell
-            tokenSection
             footer
         }
         .padding(20)
@@ -403,7 +327,7 @@ struct FeedbackSheet: View {
                 .uiFont(.title3)
             VStack(alignment: .leading, spacing: 1) {
                 Text("개선 요청 · 버그 신고").uiFont(.headline)
-                Text("입력한 내용은 GitHub 저장소(\(model.githubOwner)/\(model.githubRepo))의 새 이슈로 등록됩니다.")
+                Text("입력한 내용과 첨부 화면이 메일(\(FeedbackModel.recipient))로 보내집니다. 보내기 전에 메일 앱에서 확인할 수 있습니다.")
                     .uiFont(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -518,64 +442,27 @@ struct FeedbackSheet: View {
         }
     }
 
-    @ViewBuilder
-    private var tokenSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: 6) {
-                    if model.hasToken {
-                        Label("토큰이 설정되어 있습니다. 제출 시 이미지까지 GitHub에 자동 업로드됩니다.", systemImage: "checkmark.circle.fill")
-                            .uiFont(.caption)
-                            .foregroundStyle(.green)
-                    } else {
-                        Label("토큰이 없어 제출 시 브라우저 이슈 양식이 열리고, 이미지는 클립보드로 전달됩니다. ⌘V로 붙여넣으면 됩니다.", systemImage: "info.circle")
-                            .uiFont(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        SecureField("GitHub fine-grained PAT (issues:write, contents:write)", text: $model.tokenInput)
-                            .textFieldStyle(.roundedBorder)
-                            .controlSize(.small)
-                        Button("저장") {
-                            model.saveToken(model.tokenInput)
-                            model.tokenInput = ""
-                        }
-                        .controlSize(.small)
-                        if model.hasToken {
-                            Button("삭제") { model.saveToken("") }
-                                .controlSize(.small)
-                        }
-                    }
-                    if let message = model.tokenSavedMessage {
-                        Text(message).uiFont(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.top, 4)
-            } label: {
-                HStack(spacing: 4) {
-                    Text("GitHub 연결 (자동 발행 설정)").uiFont(.caption.weight(.semibold))
-                    Image(systemName: model.hasToken ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(model.hasToken ? .green : .orange)
-                        .uiFont(.caption)
-                }
-            }
-        }
-    }
-
     private var footer: some View {
         HStack(spacing: 10) {
             switch model.state {
             case .submitting:
                 ProgressView().controlSize(.small)
-                Text("GitHub에 올리는 중…").uiFont(.caption).foregroundStyle(.secondary)
-            case .success(let url):
-                Label("이슈가 등록되었습니다.", systemImage: "checkmark.circle.fill")
+                Text("메일을 준비하는 중…").uiFont(.caption).foregroundStyle(.secondary)
+            case .mailComposerOpened:
+                Label("메일 작성 창이 열렸습니다. 내용을 확인하고 ‘보내기’를 눌러 주세요.", systemImage: "envelope.badge")
                     .uiFont(.caption).foregroundStyle(.green)
-                Button("이슈 열기") { NSWorkspace.shared.open(URL(string: url)!) }
-                    .controlSize(.small)
-            case .browserFallback:
-                Label("브라우저에서 이슈를 확인한 뒤 이미지를 ⌘V로 붙여넣어 주세요.", systemImage: "arrow.up.right.square")
+                    .lineLimit(2)
+            case .mailtoFallback(let hasAttachments):
+                Label(hasAttachments
+                      ? "메일 앱이 열렸습니다. Finder에 표시된 첨부 이미지를 메일에 끌어다 넣고 보내 주세요."
+                      : "메일 앱이 열렸습니다. 내용을 확인하고 보내 주세요.",
+                      systemImage: "envelope")
                     .uiFont(.caption).foregroundStyle(.secondary)
+                    .lineLimit(3)
+            case .copied:
+                Label("받는 사람·제목·본문을 복사했습니다. \(FeedbackModel.recipient) 로 보내 주세요.", systemImage: "doc.on.doc")
+                    .uiFont(.caption).foregroundStyle(.secondary)
+                    .lineLimit(2)
             case .failure(let message):
                 Label(message, systemImage: "exclamationmark.triangle.fill")
                     .uiFont(.caption).foregroundStyle(.red)
@@ -584,12 +471,15 @@ struct FeedbackSheet: View {
                 EmptyView()
             }
             Spacer()
+            Button("내용 복사") { model.copyToClipboard() }
+                .help("메일 앱을 쓰지 않는 경우, 내용을 복사해 다른 메일로 보낼 수 있습니다.")
+                .disabled(model.state == .submitting)
             Button("취소", role: .cancel) { dismiss() }
                 .disabled(model.state == .submitting)
             Button {
                 model.submit()
             } label: {
-                Label("GitHub에 이슈 올리기", systemImage: "paperplane.fill")
+                Label("메일로 보내기", systemImage: "paperplane.fill")
             }
             .buttonStyle(.borderedProminent)
             .disabled(model.state == .submitting)
