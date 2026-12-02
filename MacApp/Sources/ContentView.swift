@@ -255,6 +255,9 @@ struct ContentView: View {
                 PlayerSurface(player: model.player)
                     .background(.black)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .topTrailing) {
+                        PlaybackRateBadge(rate: model.playbackRate, changeCount: model.playbackRateChangeCount)
+                    }
                 timeline
                 statusBar
             }
@@ -854,6 +857,47 @@ private struct BibleComparisonCard: View {
         case .missing: return .red
         case .inserted: return .purple
         case .verseNumber: return .red
+        }
+    }
+}
+
+/// 배속을 바꾸면 프리뷰 오른쪽 위에 현재 배속을 크게 띄우고, 1.5초 뒤 1초 동안 디졸브로 사라진다.
+private struct PlaybackRateBadge: View {
+    let rate: Double
+    let changeCount: Int
+    @State private var opacity = 0.0
+    @State private var fadeTask: Task<Void, Never>?
+
+    var body: some View {
+        Text(label)
+            .font(.system(size: 64, weight: .heavy, design: .rounded).monospacedDigit())
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.6), radius: 6, x: 0, y: 2)
+            .padding(.horizontal, 22).padding(.vertical, 8)
+            .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
+            .padding(20)
+            .opacity(opacity)
+            .allowsHitTesting(false)
+            .onChange(of: changeCount) { _ in show() }
+            .onDisappear { fadeTask?.cancel() }
+    }
+
+    private var label: String {
+        var text = String(format: "%.2f", rate)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text + "×"
+    }
+
+    private func show() {
+        fadeTask?.cancel()
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) { opacity = 1 }
+        fadeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.linear(duration: 1)) { opacity = 0 }
         }
     }
 }

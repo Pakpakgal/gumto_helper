@@ -13,6 +13,8 @@ final class AppModel: ObservableObject {
     @Published var currentTime = 0.0
     @Published var playbackRate = 1.0
     @Published var previousPlaybackRate: Double?
+    /// 사용자가 배속을 바꿀 때마다 1씩 증가 — 프리뷰 배속 배지 표시용(같은 배속을 다시 눌러도 다시 표시).
+    @Published var playbackRateChangeCount = 0
     @Published var isPlaying = false
     @Published var videoDuration = 0.0
     @Published var filterOnlyBible = false
@@ -539,6 +541,7 @@ final class AppModel: ObservableObject {
             previousPlaybackRate = clamped
         }
         playbackRate = clamped
+        playbackRateChangeCount += 1
         player.currentItem?.audioTimePitchAlgorithm = .spectral
         if isPlaying { player.playImmediately(atRate: Float(playbackRate)) }
     }

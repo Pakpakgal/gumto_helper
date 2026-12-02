@@ -6,10 +6,10 @@
 
 ## 📥 최신 버전 다운로드
 
-[![최신 DMG 다운로드](https://img.shields.io/badge/Download-최신_DMG_다운로드_(v0.6.3)-blue?style=for-the-badge&logo=apple)](https://github.com/Pakpakgal/gumto_helper/releases/latest/download/MaeMook_v0.6.3.dmg)
+[![최신 DMG 다운로드](https://img.shields.io/badge/Download-최신_DMG_다운로드_(v0.6.4)-blue?style=for-the-badge&logo=apple)](https://github.com/Pakpakgal/gumto_helper/releases/latest/download/MaeMook_v0.6.4.dmg)
 
 - **최신 릴리스 바로가기**: [GitHub Releases](https://github.com/Pakpakgal/gumto_helper/releases/latest)
-- **DMG 직접 다운로드**: [MaeMook_v0.6.3.dmg 다운로드](https://github.com/Pakpakgal/gumto_helper/releases/latest/download/MaeMook_v0.6.3.dmg)
+- **DMG 직접 다운로드**: [MaeMook_v0.6.4.dmg 다운로드](https://github.com/Pakpakgal/gumto_helper/releases/latest/download/MaeMook_v0.6.4.dmg)
 
 ## 바로 사용하기
 
