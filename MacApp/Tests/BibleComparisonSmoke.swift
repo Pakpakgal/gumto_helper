@@ -94,6 +94,29 @@ struct BibleComparisonSmoke {
             assert(c2.markedVerseInRange == false && c2.errors.contains { $0.kind == .verseNumber }, "범위 밖 절 번호는 표시되어야 함")
         }
 
+        // 8. 두 절에 걸친 자막(중간 절 번호 포함): 12월10일 3:17 사례
+        do {
+            func check(_ t: String) -> BibleComparisonResult {
+                let r = BibleReferenceParser.parse(t)
+                let c = BibleVerseChecker.analyze(recognizedText: t, references: r).comparisons[0]
+                print("8. \(c.status.rawValue) / \(c.summary) / \(c.errors.map(\.description))")
+                return c
+            }
+            let real = check("사무엘상 1장 10-11절 (상반절) 10 한나가 마음이 괴로워서 여호와께 기도하고 통곡하며 11 서원하여 이르되 ..")
+            assert(real.status == .exact && real.errors.isEmpty, "10절+11절 앞부분은 정상이어야 함")
+            let noLabel = check("사무엘상 1:10-11 한나가 마음이 괴로워서 여호와께 기도하고 통곡하며 11 서원하여 이르되 ..")
+            assert(noLabel.status == .exact && noLabel.errors.isEmpty, "부분 표기 없이도 정상이어야 함")
+            let noNumber = check("사무엘상 1:10-11 한나가 마음이 괴로워서 여호와께 기도하고 통곡하며 서원하여 이르되 ..")
+            assert(noNumber.status == .exact && noNumber.errors.isEmpty, "절 번호 없이 이어져도 정상이어야 함")
+            let typo = check("사무엘상 1:10-11 한나가 마음이 괴로워서 여호와께 기도하고 통곡하며 11 서언하여 이르되 ..")
+            assert(typo.errors.contains { $0.kind == .typo && $0.recognized == "서언하여" }, "11절 쪽 오타는 잡아야 함")
+            assert(!typo.errors.contains { $0.kind == .inserted }, "추가 오탐이 없어야 함")
+            let extra = check("사무엘상 1:10-11 한나가 마음이 몹시 괴로워서 여호와께 기도하고 통곡하며")
+            assert(extra.errors.contains { $0.kind == .inserted && $0.recognized == "몹시" }, "실제 추가 단어는 잡아야 함")
+            let outOfRange = check("사무엘상 1:10-11 한나가 마음이 괴로워서 여호와께 기도하고 통곡하며 12 서원하여 이르되")
+            assert(outOfRange.status != .exact, "범위 밖 절 번호는 드러나야 함")
+        }
+
         print("=== 모든 성경 대조 및 오류 분석 스모크 테스트 통과 ===")
     }
 }

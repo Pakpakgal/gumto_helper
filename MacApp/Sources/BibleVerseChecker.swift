@@ -164,18 +164,22 @@ enum BibleVerseChecker {
                 continue
             }
 
+            // 자막 중간의 절 번호(예: "…통곡하며 11 서원하여 …")는 범위 안이면 원문에 없는 글자이므로 비교에서 뺀다.
+            let (refBody, inlineVerses) = stripInlineVerseNumbers(from: subtitleBody, allowed: start...max(start, end))
+
             // "14-15절" 표기라도 화면에는 한 절씩 나눠 나올 수 있으므로,
             // 범위 안의 연속된 절 조합 중 자막과 가장 잘 맞는 구간을 원문으로 사용한다.
             let markerInRange = markedVerse.map { start...max(start, end) ~= $0 }
             let (scriptureText, shownRange) = bestScriptureSpan(
                 verseList,
-                subtitle: subtitleBody,
-                startingAt: markerInRange == true ? markedVerse : nil
+                subtitle: refBody,
+                startingAt: markerInRange == true ? markedVerse : nil,
+                mustInclude: inlineVerses
             )
             var comparison = compareText(
                 reference: ref,
                 scriptureText: scriptureText,
-                subtitleText: subtitleBody,
+                subtitleText: refBody,
                 partLabel: partLabel
             )
             if let shownRange, comparison.status != .referenceOnly {
@@ -212,31 +216,65 @@ enum BibleVerseChecker {
 
     /// 범위 표기(예: 14-15절) 중 자막에 실제로 표시된 연속 구간을 찾는다.
     /// 전체 범위가 가장 잘 맞으면 shownRange는 nil.
+    ///
+    /// 자막은 한 절의 일부, 한 절 전체, 또는 여러 절에 걸친 일부(예: 10절 끝 + 11절 앞부분)일 수 있다.
+    /// 그래서 "자막 어절 중 몇 개가 구간 원문에 순서대로 있는지(coverage)"를 먼저 보고,
+    /// 비슷하면 원문이 덜 남는(자막 길이에 더 가까운) 짧은 구간을 고른다.
     private static func bestScriptureSpan(
         _ list: [(verse: Int, text: String)],
         subtitle: String,
-        startingAt markedVerse: Int? = nil
+        startingAt markedVerse: Int? = nil,
+        mustInclude: [Int] = []
     ) -> (String, ClosedRange<Int>?) {
         let full = list.map(\.text).joined(separator: " ")
         let normSub = normalizeKorean(subtitle)
-        guard list.count > 1, normSub.count >= 3 else { return (full, nil) }
+        let subWords = words(from: subtitle)
+        guard list.count > 1, normSub.count >= 3, !subWords.isEmpty else { return (full, nil) }
 
-        var best = (score: characterAccuracy(normalizeKorean(full), normSub), lo: 0, hi: list.count - 1)
         // 절 번호가 표기돼 있으면 그 절에서 시작하는 구간만 후보로 삼는다.
         let fixedLo = markedVerse.flatMap { mv in list.firstIndex(where: { $0.verse == mv }) }
-        if let fixedLo {
-            best = (-1, fixedLo, fixedLo)
-        }
+
+        var candidates: [(coverage: Double, accuracy: Double, lo: Int, hi: Int)] = []
         for lo in list.indices where fixedLo == nil || lo == fixedLo {
-            for hi in lo..<list.count where fixedLo != nil || !(lo == 0 && hi == list.count - 1) {
-                let text = list[lo...hi].map(\.text).joined(separator: " ")
-                let score = characterAccuracy(normalizeKorean(text), normSub)
-                if score > best.score + (fixedLo == nil ? 0.02 : 0) { best = (score, lo, hi) }
+            for hi in lo..<list.count {
+                // 자막 중간에 나온 절 번호는 그 절이 화면에 있다는 뜻이므로 구간에 반드시 포함한다.
+                let verses = list[lo].verse...list[hi].verse
+                guard mustInclude.allSatisfy({ verses ~= $0 }) else { continue }
+                let spanText = list[lo...hi].map(\.text).joined(separator: " ")
+                let normText = normalizeKorean(spanText)
+                let coverage = Double(wordLCS(words(from: spanText), subWords).count) / Double(subWords.count)
+                candidates.append((coverage, characterAccuracy(normText, normSub), lo, hi))
             }
         }
+        guard let topCoverage = candidates.map(\.coverage).max() else { return (full, nil) }
+        // coverage가 최고인 후보 중 원문 길이가 자막에 가장 가까운 구간
+        let best = candidates
+            .filter { $0.coverage >= topCoverage - 0.0001 }
+            .max { a, b in
+                if a.accuracy != b.accuracy { return a.accuracy < b.accuracy }
+                // 같으면 전체 범위를 우선(기존 동작 유지)
+                return (a.hi - a.lo) < (b.hi - b.lo)
+            }!
         let text = list[best.lo...best.hi].map(\.text).joined(separator: " ")
         if best.lo == 0 && best.hi == list.count - 1 { return (text, nil) }
         return (text, list[best.lo].verse...list[best.hi].verse)
+    }
+
+    /// 본문 중간에 끼어 있는 절 번호("…통곡하며 11 서원하여 …", "…하니 12절 …")를 뺀다.
+    /// 표기 범위 안의 번호만 빼고, 범위 밖 숫자는 그대로 두어 비교에서 드러나게 한다.
+    private static func stripInlineVerseNumbers(from body: String, allowed: ClosedRange<Int>) -> (String, [Int]) {
+        var found: [Int] = []
+        var kept: [String] = []
+        for token in body.components(separatedBy: .whitespacesAndNewlines) where !token.isEmpty {
+            let core = token.trimmingCharacters(in: CharacterSet.punctuationCharacters)
+            let digits = core.hasSuffix("절") ? String(core.dropLast()) : core
+            if !kept.isEmpty, digits.count <= 3, let n = Int(digits), allowed ~= n {
+                found.append(n)
+                continue
+            }
+            kept.append(token)
+        }
+        return found.isEmpty ? (body, []) : (kept.joined(separator: " "), found)
     }
 
     /// 본문 맨 앞의 절 번호("14 그러므로 …", "15절 …")를 분리한다.
