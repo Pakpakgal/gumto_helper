@@ -32,6 +32,12 @@ swiftc "${COMMON[@]}" -target arm64-apple-macos13.0 "${SOURCES[@]}" -o "$BUILD_D
 swiftc "${COMMON[@]}" -target x86_64-apple-macos13.0 "${SOURCES[@]}" -o "$BUILD_DIR/MaeMook-x86_64"
 lipo -create "$BUILD_DIR/MaeMook-arm64" "$BUILD_DIR/MaeMook-x86_64" -output "$CONTENTS/MacOS/MaeMook"
 
+# 명령줄 도구 gumto: 지정한 영상·폴더를 이 앱으로 열어 분석을 시작한다(드래그앤드롭과 같음).
+CLI_COMMON=(-swift-version 5 -O -sdk "$SDK" -framework AppKit)
+swiftc "${CLI_COMMON[@]}" -target arm64-apple-macos13.0 "$ROOT_DIR/CLI/main.swift" -o "$BUILD_DIR/gumto-arm64"
+swiftc "${CLI_COMMON[@]}" -target x86_64-apple-macos13.0 "$ROOT_DIR/CLI/main.swift" -o "$BUILD_DIR/gumto-x86_64"
+lipo -create "$BUILD_DIR/gumto-arm64" "$BUILD_DIR/gumto-x86_64" -output "$CONTENTS/MacOS/gumto"
+
 cp "$ROOT_DIR/Info.plist" "$CONTENTS/Info.plist"
 
 # GitHub 토큰은 번들에 절대 넣지 않는다. 피드백 자동 발행이 필요한 Mac에서만 앱 설정에 저장:

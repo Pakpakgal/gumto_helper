@@ -104,8 +104,8 @@ struct ContentView: View {
             }
             return !providers.isEmpty
         }
-        .onOpenURL { url in model.addVideos([url]) }
         .onAppear {
+            AppDelegate.openHandler = { [model] urls in model.addVideos(urls) }
             updater.checkForUpdates(userInitiated: false)
         }
     }

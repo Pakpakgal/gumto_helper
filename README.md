@@ -6,10 +6,10 @@
 
 ## 📥 최신 버전 다운로드
 
-[![최신 DMG 다운로드](https://img.shields.io/badge/Download-최신_DMG_다운로드_(v0.6.4)-blue?style=for-the-badge&logo=apple)](https://github.com/Pakpakgal/gumto_helper/releases/latest/download/MaeMook_v0.6.4.dmg)
+[![최신 DMG 다운로드](https://img.shields.io/badge/Download-최신_DMG_다운로드_(v0.6.5)-blue?style=for-the-badge&logo=apple)](https://github.com/Pakpakgal/gumto_helper/releases/latest/download/MaeMook_v0.6.5.dmg)
 
 - **최신 릴리스 바로가기**: [GitHub Releases](https://github.com/Pakpakgal/gumto_helper/releases/latest)
-- **DMG 직접 다운로드**: [MaeMook_v0.6.4.dmg 다운로드](https://github.com/Pakpakgal/gumto_helper/releases/latest/download/MaeMook_v0.6.4.dmg)
+- **DMG 직접 다운로드**: [MaeMook_v0.6.5.dmg 다운로드](https://github.com/Pakpakgal/gumto_helper/releases/latest/download/MaeMook_v0.6.5.dmg)
 
 ## 바로 사용하기
 
@@ -43,9 +43,24 @@
 - Python·ffmpeg 등 별도 설치 불필요
 - Apple Silicon과 Intel Mac을 모두 지원하는 Universal Binary
 
+## 명령줄(CLI)로 영상 열기
+
+앱 안에 명령줄 도구 `gumto`가 들어 있습니다. 지정한 영상이나 폴더를 앱으로 열어 바로 분석합니다. 앱 창에 드래그앤드롭한 것과 같습니다.
+
+```bash
+# 한 번만: 터미널에서 gumto로 실행할 수 있게 연결
+sudo ln -sf "/Applications/매묵 영상 검수 도우미.app/Contents/MacOS/gumto" /usr/local/bin/gumto
+
+gumto ~/Downloads/261206매묵업로드        # 폴더 안 영상 전부
+gumto 12월9일_윤현준목사.mp4 12월10일_백명렬목사.mp4
+```
+
+- 앱이 꺼져 있으면 켜고, 켜져 있으면 **기존 창에 탭으로 추가**합니다(새 창을 띄우지 않음).
+- 분석 순서는 앱과 같이 파일명 날짜순입니다. Finder에서 '다음으로 열기'로 열어도 똑같이 동작합니다.
+
 ## 개발 및 배포
 
-- 소스: `MacApp/Sources/`
+- 소스: `MacApp/Sources/` (CLI: `MacApp/CLI/main.swift`)
 - 아이콘/Asset Catalog: `MacApp/Assets.xcassets/`
 - 빌드: `./MacApp/build.sh`
 - 결과물: `dist/매묵 영상 검수 도우미.app`, `dist/매묵 영상 검수 도우미.dmg`
